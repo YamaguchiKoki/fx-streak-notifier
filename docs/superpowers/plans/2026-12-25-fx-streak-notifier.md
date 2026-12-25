@@ -39,10 +39,12 @@
 
 ### Task 1: 無料枠と実データの検証
 
-本実装の前提を確かめる。**Step 6の判定を満たさなければ、Task 2へ進まず利用者に相談する。**
+本実装の前提を確かめる。市場が開いている平日に行う。2026-12-25は祝日の薄商いで翌日から週末のため、12-28（月）以降に実施する。1日のクレジットは800で、検証用Workerは1回32を使う。1日の実行は12回までにする。
+
+**Step 6の判定を満たさなければ、Task 2へ進まず利用者に相談する。**
 
 **Files:**
-- Create: `spike/Cargo.toml`, `spike/wrangler.toml`, `spike/src/lib.rs`, `spike/measure-lag.sh`
+- Create: `spike/Cargo.toml`, `spike/wrangler.toml`, `spike/src/lib.rs`, `spike/measure-lag.sh`, `spike/check-gaps.sh`, `spike/gaps.jq`
 - Create: `tests/fixtures/usdjpy.json`
 - Create: `docs/superpowers/specs/2026-12-25-spike-results.md`
 
@@ -51,7 +53,7 @@
 ````bash
 git switch -c feat/notifier
 rustup target add wasm32-unknown-unknown
-cargo install worker-build@^0.9 --locked
+cargo install "worker-build@^0.9" --locked
 pnpm dlx wrangler@4.177.0 --version
 ````
 
@@ -229,39 +231,77 @@ async fn post(webhook: &str, text: &str) -> Result<u16> {
 
 ````bash
 #!/bin/bash
-# 正時の直前に起動し、直前の1時間の足が取れるまでの秒数を測る。最長10分で終わる。
-# 使い方: ./measure-lag.sh USD/JPY   （同じフォルダーの.dev.varsからAPIキーを読む）
+# 正時の直前に起動し、直前の1時間の足がいつ現れ、いつまで変わるかを6分間記録する。
+# 使い方: ./measure-lag.sh USD/JPY   （同じフォルダーの.dev.varsからAPIキーを読む。約24クレジット使う）
 set -euo pipefail
 cd "$(dirname "$0")"
 key=$(sed -n 's/^TWELVE_DATA_API_KEY=//p' .dev.vars | tr -d '"')
 symbol=${1:-USD/JPY}
 now=$(/bin/date +%s)
-hour=$(( (now + 3599) / 3600 * 3600 ))
+hour=$(((now + 3599) / 3600 * 3600))
 [ $((hour - now)) -le 120 ] || { echo "正時の2分前以降に起動してください"; exit 1; }
 sleep $((hour - now))
 expected=$(/bin/date -u -r $((hour - 3600)) '+%Y-%m-%d %H:%M:%S')
-previous=""
-while [ $(($(/bin/date +%s) - hour)) -lt 600 ]; do
+previous="[]"
+changed="なし"
+while elapsed=$(($(/bin/date +%s) - hour)) && [ "$elapsed" -lt 360 ]; do
   row=$(curl -s --max-time 10 -G https://api.twelvedata.com/time_series \
     -H @<(printf 'Authorization: apikey %s\n' "$key") \
     --data-urlencode "symbol=$symbol" -d interval=1h -d timezone=UTC -d outputsize=3 |
-    jq -c --arg t "$expected" '[.values[]? | select(.datetime == $t) | .open, .close]') || row="[]"
-  echo "+$(($(/bin/date +%s) - hour))s $expected $row"
-  if [ "$row" != "[]" ] && [ "$row" = "$previous" ]; then
-    echo "値が落ち着きました"
-    exit 0
+    jq -c --arg t "$expected" '[.values[]? | select(.datetime == $t) | .open, .close]') || row="取得失敗"
+  echo "+${elapsed}s $expected $row"
+  if [ "$row" != "取得失敗" ] && [ "$row" != "$previous" ]; then
+    changed="+${elapsed}s"
+    previous=$row
   fi
-  previous=$row
   sleep 15
 done
-echo "10分以内に値が落ち着きませんでした"
-exit 1
+echo "最後に変わった時点: $changed  値: $previous"
+````
+
+`spike/check-gaps.sh`:
+
+````bash
+#!/bin/bash
+# 1H足の欠けを調べる。取引時間の判定は冬時間専用（日曜22:00〜金曜22:00 UTC）。
+# 使い方: ./check-gaps.sh   （同じフォルダーの.dev.varsからAPIキーを読む。4クレジット使う）
+set -euo pipefail
+cd "$(dirname "$0")"
+key=$(sed -n 's/^TWELVE_DATA_API_KEY=//p' .dev.vars | tr -d '"')
+mkdir -p .wrangler
+for symbol in USD/JPY HUF/JPY TRY/JPY NOK/SEK; do
+  file=".wrangler/gaps-${symbol/\//}.json"
+  curl -s --max-time 20 -G https://api.twelvedata.com/time_series \
+    -H @<(printf 'Authorization: apikey %s\n' "$key") \
+    --data-urlencode "symbol=$symbol" -d interval=1h -d timezone=UTC -d outputsize=300 > "$file"
+  jq -c --arg symbol "$symbol" -f gaps.jq "$file"
+done
+````
+
+`spike/gaps.jq`:
+
+````jq
+def open_hour:
+  gmtime as $t | $t[6] as $day | $t[3] as $hour
+  | if $day == 6 then false
+    elif $day == 0 then $hour >= 22
+    elif $day == 5 then $hour < 22
+    else true end;
+[.values[].datetime | strptime("%Y-%m-%d %H:%M:%S") | mktime] as $have
+| ($have | map({key: tostring, value: true}) | from_entries) as $set
+| {
+    symbol: $symbol,
+    rows: ($have | length),
+    latest: ($have | max | todate),
+    closed_market_rows: ([$have[] | select(open_hour | not)] | length),
+    missing: [range($have | min; $have | max; 3600) | select(open_hour and ($set[tostring] | not)) | todate]
+  }
 ````
 
 - [ ] **Step 3: ビルドを確認する**
 
 ````bash
-chmod +x spike/measure-lag.sh
+chmod +x spike/*.sh
 (cd spike && worker-build --release && ls build)
 ````
 
@@ -299,14 +339,23 @@ jq '{outcome, cpuTime, wallTime, logs: [.logs[].message[]]}' spike/.wrangler/tai
 
 次に`spike/wrangler.toml`の`OUTPUT_SIZE`を`"40"`に変え、利用者の了承を得て再デプロイし、同じように3回分を記録する。検証が済んだら、クレジットを使い続けないように`crons = []`にして再デプロイする。
 
-- [ ] **Step 6: 結果を判定する**
+- [ ] **Step 6: 足の欠けを調べ、結果を判定する**
+
+````bash
+spike/check-gaps.sh
+````
+
+銘柄ごとに、欠けている取引時間が`missing`に並ぶ。先頭の`latest`は形成中の足の場合があるので、合否には使わない。
+
 
 | 確認項目 | 合格 | 不合格のとき |
 |---|---|---|
 | 完走 | 3回とも`outcome`が`ok`で、Slackに届く | 原因を調べ、利用者に相談 |
-| CPU時間（128本） | 3回とも10ミリ秒未満 | 40本の結果を添え、取得本数の削減か有料プランかを相談 |
+| CPU時間（128本） | 3回とも5ミリ秒以下。本番では時刻の変換と判定が加わるため余裕をみる | 40本の結果を添え、取得本数の削減か有料プランかを相談 |
 | 32銘柄 | すべて`rows`が1以上 | 取れない銘柄を挙げて相談 |
-| 最新足 | 全銘柄の`latest`が直近の1時間 | 取引の少ない銘柄の扱いを相談 |
+| 金曜の最終足 | 4銘柄とも、祝日でない金曜（12-18など）の21:00 UTCが`missing`にない。冬の月曜朝の判定に必要 | 確定足の規則を見直し、設計書を直す |
+| 足の最後の1時間 | 4銘柄とも、1・5・9・13・17・21時（UTC）が`missing`にない。祝日は除く | 同上 |
+| 休場中の足 | `closed_market_rows`が0 | 取得本数を増やす必要があるか計算する |
 
 ログに`code=Some(429)`があれば、そのときの`http`の値も記録する。
 
@@ -318,7 +367,7 @@ Step 5でCronを止めた後、市場が開いている時間帯に、正時の2
 spike/measure-lag.sh USD/JPY
 ````
 
-Expected: `値が落ち着きました`と表示され、秒数が300未満。別の正時に`HUF/JPY`でも測る。300秒以上なら、Cronの起動時刻を遅らせる案を利用者に示す。
+6分間、15秒おきに値を記録する。Expected: `最後に変わった時点`が240秒以内で、値が空でない。別の正時に`HUF/JPY`でも測る。240秒を超えたら、Cronの起動時刻を遅らせる案を利用者に示す。
 
 - [ ] **Step 8: テスト用の応答を保存する**
 
@@ -340,7 +389,7 @@ Expected: `status`が`ok`、`rows`が`128`。最後の`grep`は`0`（キーが�
 `docs/superpowers/specs/2026-12-25-spike-results.md`に、Step 6の表の各項目とStep 7の秒数について、実測値と合否を書く。
 
 ````bash
-git add spike/Cargo.toml spike/Cargo.lock spike/wrangler.toml spike/src spike/measure-lag.sh tests/fixtures docs
+git add spike/Cargo.toml spike/Cargo.lock spike/wrangler.toml spike/src spike/measure-lag.sh spike/check-gaps.sh spike/gaps.jq tests/fixtures docs
 git commit -m "chore: verify free-tier limits and market data
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
