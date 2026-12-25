@@ -190,6 +190,12 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn parses_recorded_response() {
+        let body = include_str!("../tests/fixtures/usdjpy.json");
+        assert_eq!(parse_response(200, body).unwrap().len(), 128);
+    }
+
+    #[test]
     fn parses_values() {
         let body = r#"{"meta":{"symbol":"USD/JPY"},"values":[
             {"datetime":"2026-12-24 02:00:00","open":"161.5","high":"162","low":"161","close":"161.7"}

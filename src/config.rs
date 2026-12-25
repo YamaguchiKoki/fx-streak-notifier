@@ -3,6 +3,8 @@ use crate::pair::{self, Pair};
 
 /// 1ペアあたり、判定する足の約30本分を確保するための係数。
 const BARS_TO_FETCH: u32 = 32;
+const TRADING_HOURS_PER_WEEK: u32 = 120;
+const WEEKEND_HOURS: u32 = 48;
 
 #[derive(Debug, PartialEq)]
 pub struct Config {
@@ -46,8 +48,11 @@ impl Config {
         })
     }
 
+    /// 取得する1H足の行数。Twelve Dataは土日の行も返すため、その分を上乗せする。
     pub fn output_size(&self) -> u32 {
-        self.timeframe.hours() * BARS_TO_FETCH
+        let trading_hours = self.timeframe.hours() * BARS_TO_FETCH;
+        let weekends = trading_hours / TRADING_HOURS_PER_WEEK + 1;
+        trading_hours + weekends * WEEKEND_HOURS
     }
 }
 
@@ -81,7 +86,19 @@ mod tests {
             .trim_matches('"');
         let config = Config::parse("4", "3", pairs).unwrap();
         assert_eq!(config.pairs, pair::PAIRS.iter().collect::<Vec<_>>());
-        assert_eq!(config.output_size(), 128);
+    }
+
+    #[test]
+    fn output_size_leaves_room_for_weekend_rows() {
+        let size = |timeframe| {
+            Config::parse(timeframe, "3", "USD/JPY")
+                .unwrap()
+                .output_size()
+        };
+        // 週末の48行を除いても、32本分の1H足が残る。
+        assert_eq!(size("1"), 32 + 48);
+        assert_eq!(size("4"), 128 + 2 * 48);
+        assert_eq!(size("24"), 768 + 7 * 48);
     }
 
     #[test]
