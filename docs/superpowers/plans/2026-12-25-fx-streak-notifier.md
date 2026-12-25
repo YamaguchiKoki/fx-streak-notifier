@@ -12,6 +12,12 @@
 
 ---
 
+## 実施時の変更（2026-12-25）
+
+- 利用者の了承により、CPU時間が無料枠を超えたら有料プランに切り替える。そのため検証用Worker（Task 1のStep 2〜5、Task 9のStep 4）は作らず、CPU時間は本番で測る。
+- Task 1のデータ検証は`scripts/`のスクリプトと、ローカルでの実行（Task 8のStep 3）で行う。
+- 保存した応答を使うテスト（Task 5）は、APIキーの用意後に追加する。それまでのテストは40件。
+
 ## 前提
 
 - 作業フォルダは`/Users/kokiyamaguchi/projects/git/personal/fx-streak-notifier`。コマンドはすべてここで実行する。
