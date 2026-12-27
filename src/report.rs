@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use crate::candle::{Candle, StaleData, Timeframe, aggregate, divide};
 use crate::config::Config;
 use crate::pair::Pair;
-use crate::streak::{Streak, detect};
+use crate::streak::{Streak, detect, move_ratio};
 use crate::twelve_data::{FetchError, FetchResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -22,6 +22,7 @@ pub struct Report {
     pub now: DateTime<Utc>,
     pub timeframe: Timeframe,
     pub min_streak: usize,
+    pub min_move: f64,
     /// 判定できたペアの数。
     pub evaluated: usize,
     /// 本数の多い順。同数なら設定の順。
@@ -60,15 +61,16 @@ pub fn evaluate(
         now,
         timeframe: config.timeframe,
         min_streak: config.min_streak,
+        min_move: config.min_move,
         evaluated: 0,
         hits: Vec::new(),
         failures: Vec::new(),
     };
     for &pair in &config.pairs {
-        match evaluate_pair(pair, fetched, config.timeframe, now) {
+        match evaluate_pair(pair, fetched, config, now) {
             Ok(streak) => {
                 report.evaluated += 1;
-                if let Some(streak) = streak.filter(|s| s.count >= config.min_streak) {
+                if let Some(streak) = streak {
                     report.hits.push((pair, streak));
                 }
             }
@@ -79,20 +81,23 @@ pub fn evaluate(
     report
 }
 
+/// 条件に合う連続があれば返す。
 fn evaluate_pair(
     pair: &Pair,
     fetched: &HashMap<&str, FetchResult>,
-    timeframe: Timeframe,
+    config: &Config,
     now: DateTime<Utc>,
 ) -> Result<Option<Streak>, PairError> {
     let bars = match synthetic_legs(pair.symbol) {
         Some((numerator, denominator)) => {
             let hourly = divide(hourly(fetched, numerator)?, hourly(fetched, denominator)?);
-            aggregate(&hourly, timeframe, now)?
+            aggregate(&hourly, config.timeframe, now)?
         }
-        None => aggregate(hourly(fetched, pair.symbol)?, timeframe, now)?,
+        None => aggregate(hourly(fetched, pair.symbol)?, config.timeframe, now)?,
     };
-    Ok(detect(&bars))
+    Ok(detect(&bars).filter(|streak| {
+        streak.count >= config.min_streak && move_ratio(&bars, streak.count) >= config.min_move
+    }))
 }
 
 fn hourly<'a>(
@@ -131,7 +136,7 @@ mod tests {
     }
 
     fn config(pairs: &str) -> Config {
-        Config::parse("4", "3", pairs).unwrap()
+        Config::parse("4", "3", "0", pairs).unwrap()
     }
 
     #[test]
@@ -170,6 +175,36 @@ mod tests {
         );
         assert_eq!(report.evaluated, 4);
         assert!(report.failures.is_empty());
+    }
+
+    #[test]
+    fn excludes_streaks_with_small_moves() {
+        // 大きく上がったあと、`change`ずつ3本下げる。
+        let after_rally = |change: f64| {
+            let mut candles = trend(6, 1.0).unwrap();
+            for (i, candle) in candles.iter_mut().skip(12).enumerate() {
+                candle.open = 112.0 + change * i as f64;
+                candle.close = 112.0 + change * (i + 1) as f64;
+            }
+            Ok(candles)
+        };
+        let fetched = HashMap::from([
+            ("USD/JPY", after_rally(-0.1)),
+            ("EUR/JPY", after_rally(-1.5)),
+        ]);
+        let pairs = "USD/JPY,EUR/JPY";
+        let symbols = |min_move| {
+            let config = Config::parse("4", "3", min_move, pairs).unwrap();
+            let report = evaluate(&config, &fetched, now());
+            assert_eq!(report.evaluated, 2);
+            report
+                .hits
+                .iter()
+                .map(|(pair, _)| pair.symbol)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(symbols("0"), ["USD/JPY", "EUR/JPY"]);
+        assert_eq!(symbols("3"), ["EUR/JPY"]);
     }
 
     #[test]

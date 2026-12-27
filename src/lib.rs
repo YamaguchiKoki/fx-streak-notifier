@@ -46,6 +46,7 @@ async fn build_report(env: &Env, now: DateTime<Utc>) -> Result<report::Report, C
     let config = Config::parse(
         &var(env, "TIMEFRAME_HOURS")?,
         &var(env, "MIN_STREAK")?,
+        &var(env, "MIN_MOVE")?,
         &var(env, "PAIRS")?,
     )?;
     let api_key = secret(env, "TWELVE_DATA_API_KEY")?;

@@ -39,6 +39,20 @@ pub fn detect(bars: &[Candle]) -> Option<Streak> {
     })
 }
 
+/// 直近`count`本の合計の値幅が、`bars`全体の平均的な足（実体）の何本分にあたるか。
+pub fn move_ratio(bars: &[Candle], count: usize) -> f64 {
+    let streak = &bars[bars.len().saturating_sub(count)..];
+    let (Some(first), Some(last)) = (streak.first(), streak.last()) else {
+        return 0.0;
+    };
+    let total: f64 = bars.iter().map(|bar| (bar.close - bar.open).abs()).sum();
+    let average = total / bars.len() as f64;
+    if average == 0.0 {
+        return 0.0;
+    }
+    (last.close - first.open).abs() / average
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +120,21 @@ mod tests {
     #[test]
     fn empty_has_no_streak() {
         assert_eq!(detect(&[]), None);
+    }
+
+    #[test]
+    fn move_ratio_compares_net_move_with_average_body() {
+        // 最初の始値100から最後の終値104まで4動いた。実体の平均は(6+2+4)/3 = 4。
+        let ratio = move_ratio(&bars(&[-6.0, 2.0, 4.0]), 2);
+        assert!((ratio - 1.0).abs() < 1e-9, "{ratio}");
+        // 下落でも正の値になる。
+        let ratio = move_ratio(&bars(&[2.0, -1.0, -3.0]), 2);
+        assert!((ratio - 1.5).abs() < 1e-9, "{ratio}");
+    }
+
+    #[test]
+    fn move_ratio_is_zero_without_movement() {
+        assert_eq!(move_ratio(&[], 0), 0.0);
+        assert_eq!(move_ratio(&bars(&[0.0, 0.0]), 1), 0.0);
     }
 }

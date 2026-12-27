@@ -38,7 +38,7 @@ fn chart_link(pair: &Pair, timeframe: Timeframe) -> String {
         Timeframe::D1 => "D",
     };
     format!(
-        "<https://www.tradingview.com/chart/?symbol=FX_IDC:{symbol}&interval={interval}|{}>",
+        "<https://jp.tradingview.com/chart/?symbol=FX_IDC:{symbol}&interval={interval}|{}>",
         pair.name
     )
 }
@@ -75,8 +75,13 @@ fn hit_lines(report: &Report, direction: Direction) -> Vec<String> {
 }
 
 pub fn format_report(report: &Report) -> String {
+    let min_move = if report.min_move > 0.0 {
+        format!("・値幅{}本分以上", report.min_move)
+    } else {
+        String::new()
+    };
     let mut sections = vec![format!(
-        "📊 {} {}本以上連続（{}時点）",
+        "📊 {} {}本以上連続{min_move}（{}時点）",
         timeframe_name(report.timeframe),
         report.min_streak,
         jst(report.now)
@@ -173,6 +178,7 @@ mod tests {
             now: "2026-12-25T01:05:00Z".parse().unwrap(),
             timeframe: Timeframe::H4,
             min_streak: 3,
+            min_move: 3.0,
             evaluated: 32,
             hits: vec![],
             failures: vec![],
@@ -200,12 +206,12 @@ mod tests {
         };
         assert_eq!(
             format_report(&report),
-            "📊 4H足 3本以上連続（12/25 10:05時点）\n\n\
+            "📊 4H足 3本以上連続・値幅3本分以上（12/25 10:05時点）\n\n\
              🔵 陽線\n\
-             ・<https://www.tradingview.com/chart/?symbol=FX_IDC:USDJPY&interval=240|米ドル/円>  4本\n\n\
+             ・<https://jp.tradingview.com/chart/?symbol=FX_IDC:USDJPY&interval=240|米ドル/円>  4本\n\n\
              🔴 陰線\n\
-             ・<https://www.tradingview.com/chart/?symbol=FX_IDC:USDCHF&interval=240|米ドル/スイス>  30本以上\n\
-             ・<https://www.tradingview.com/chart/?symbol=FX_IDC:AUDNZD&interval=240|豪ドル/NZドル>  3本\n\n\
+             ・<https://jp.tradingview.com/chart/?symbol=FX_IDC:USDCHF&interval=240|米ドル/スイス>  30本以上\n\
+             ・<https://jp.tradingview.com/chart/?symbol=FX_IDC:AUDNZD&interval=240|豪ドル/NZドル>  3本\n\n\
              取得失敗：なし"
         );
     }
@@ -214,8 +220,17 @@ mod tests {
     fn formats_no_hits() {
         assert_eq!(
             format_report(&report()),
-            "📊 4H足 3本以上連続（12/25 10:05時点）\n\n該当なし\n\n取得失敗：なし"
+            "📊 4H足 3本以上連続・値幅3本分以上（12/25 10:05時点）\n\n該当なし\n\n取得失敗：なし"
         );
+    }
+
+    #[test]
+    fn omits_move_condition_when_disabled() {
+        let report = Report {
+            min_move: 0.0,
+            ..report()
+        };
+        assert!(format_report(&report).starts_with("📊 4H足 3本以上連続（12/25 10:05時点）"));
     }
 
     #[test]

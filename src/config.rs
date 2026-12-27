@@ -10,6 +10,8 @@ const WEEKEND_HOURS: u32 = 48;
 pub struct Config {
     pub timeframe: Timeframe,
     pub min_streak: usize,
+    /// 連続中の値幅の下限。普段の足（実体の平均）の何本分か。0なら条件なし。
+    pub min_move: f64,
     pub pairs: Vec<&'static Pair>,
 }
 
@@ -19,6 +21,8 @@ pub enum ConfigError {
     Timeframe(String),
     #[error("MIN_STREAKは2以上29以下にしてください: {0}")]
     MinStreak(String),
+    #[error("MIN_MOVEは0以上10以下にしてください: {0}")]
+    MinMove(String),
     #[error("PAIRSに対応していないペアがあります: {0}")]
     UnknownPair(String),
     #[error("PAIRSに同じペアが2回あります: {0}")]
@@ -28,7 +32,12 @@ pub enum ConfigError {
 }
 
 impl Config {
-    pub fn parse(timeframe: &str, min_streak: &str, pairs: &str) -> Result<Self, ConfigError> {
+    pub fn parse(
+        timeframe: &str,
+        min_streak: &str,
+        min_move: &str,
+        pairs: &str,
+    ) -> Result<Self, ConfigError> {
         let timeframe = match timeframe.trim() {
             "1" => Timeframe::H1,
             "4" => Timeframe::H4,
@@ -41,9 +50,16 @@ impl Config {
             .ok()
             .filter(|n| (2..=29).contains(n))
             .ok_or_else(|| ConfigError::MinStreak(min_streak.to_owned()))?;
+        let min_move = min_move
+            .trim()
+            .parse()
+            .ok()
+            .filter(|n| (0.0..=10.0).contains(n))
+            .ok_or_else(|| ConfigError::MinMove(min_move.to_owned()))?;
         Ok(Self {
             timeframe,
             min_streak,
+            min_move,
             pairs: parse_pairs(pairs)?,
         })
     }
@@ -79,19 +95,27 @@ mod tests {
     #[test]
     fn deployed_settings_cover_all_pairs() {
         let wrangler = include_str!("../wrangler.toml");
-        let pairs = wrangler
-            .lines()
-            .find_map(|line| line.strip_prefix("PAIRS = "))
-            .unwrap()
-            .trim_matches('"');
-        let config = Config::parse("4", "3", pairs).unwrap();
+        let var = |name: &str| {
+            wrangler
+                .lines()
+                .find_map(|line| line.strip_prefix(&format!("{name} = ")))
+                .unwrap()
+                .trim_matches('"')
+        };
+        let config = Config::parse(
+            var("TIMEFRAME_HOURS"),
+            var("MIN_STREAK"),
+            var("MIN_MOVE"),
+            var("PAIRS"),
+        )
+        .unwrap();
         assert_eq!(config.pairs, pair::PAIRS.iter().collect::<Vec<_>>());
     }
 
     #[test]
     fn output_size_leaves_room_for_weekend_rows() {
         let size = |timeframe| {
-            Config::parse(timeframe, "3", "USD/JPY")
+            Config::parse(timeframe, "3", "3", "USD/JPY")
                 .unwrap()
                 .output_size()
         };
@@ -103,14 +127,16 @@ mod tests {
 
     #[test]
     fn accepts_spaces_between_pairs() {
-        let config = Config::parse("24", "2", "USD/JPY, EUR/USD").unwrap();
+        let config = Config::parse("24", "2", "2.5", "USD/JPY, EUR/USD").unwrap();
+        assert_eq!(config.min_move, 2.5);
         assert_eq!(config.timeframe, Timeframe::D1);
         assert_eq!(config.pairs.len(), 2);
     }
 
     #[test]
     fn rejects_invalid_values() {
-        let error = |timeframe, streak, pairs| Config::parse(timeframe, streak, pairs).unwrap_err();
+        let error =
+            |timeframe, streak, pairs| Config::parse(timeframe, streak, "3", pairs).unwrap_err();
         assert_eq!(
             error("2", "3", "USD/JPY"),
             ConfigError::Timeframe("2".into())
@@ -136,5 +162,15 @@ mod tests {
             ConfigError::DuplicatePair("USD/JPY".into())
         );
         assert_eq!(error("4", "3", " "), ConfigError::Missing("PAIRS"));
+    }
+
+    #[test]
+    fn rejects_invalid_min_move() {
+        for value in ["-1", "10.5", "NaN", "inf", "", "x"] {
+            assert_eq!(
+                Config::parse("4", "3", value, "USD/JPY"),
+                Err(ConfigError::MinMove(value.into()))
+            );
+        }
     }
 }
