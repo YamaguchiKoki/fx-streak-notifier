@@ -1,4 +1,6 @@
 name = "fx-streak-notifier"
+# 個人のアカウント。ほかのアカウントへの誤デプロイを防ぐ。
+account_id = "86e2ff1d2817adcc384f06be0419f2dd"
 main = "build/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = false
